@@ -784,15 +784,64 @@ function toggleAppLock(e){if(e&&e.target&&e.target.closest("label")){e.preventDe
 if(!appData.settings.appLock){showSetPinModal()}else{appData.settings.appLock=false;appData.settings.pin=null;saveSettings();showToast("تم إلغاء قفل التطبيق");$("app-lock-toggle").checked=false}}
 function toggleDataProtection(){appData.settings.dataProtection=!appData.settings.dataProtection;saveSettings();$("data-protection-toggle").checked=appData.settings.dataProtection;showToast("تم "+(appData.settings.dataProtection?"تفعيل":"إلغاء")+" حماية البيانات")}
 function clearHistoryData(){store.del("sportStreamHistory");showToast("تم مسح سجل المشاهدة بنجاح")}
-function clearCacheData(){const keep=["sportStreamLoggedIn","sportStreamSettings","lumixFavorites"].map(k=>[k,store.get(k)]);
+function clearCacheData(){const keep=["lumixTvAuthToken","sportStreamSettings","lumixFavorites"].map(k=>[k,store.get(k)]);
 try{localStorage.clear()}catch(e){}keep.forEach(([k,v])=>v&&store.set(k,v));showToast("تم مسح ذاكرة التخزين المؤقت بنجاح")}
 function saveSettings(){store.set("sportStreamSettings",JSON.stringify(appData.settings))}
 function loadSettings(){try{const s=store.get("sportStreamSettings");if(s)Object.assign(appData.settings,JSON.parse(s))}catch(e){}}
 
+/* ---------- LUMIX TV shared server authentication ---------- */
+const LUMIX_AUTH_API = "https://lumix-tv-security.alknaneahmed28.workers.dev";
+const LUMIX_AUTH_TOKEN_KEY = "lumixTvAuthToken";
+async function lumixVerifySession(token){
+  const response = await fetch(LUMIX_AUTH_API + "/verify", {
+    method: "GET",
+    headers: { "Authorization": "Bearer " + token, "Accept": "application/json" }
+  });
+  if (!response.ok) return false;
+  const data = await response.json();
+  return data && data.valid === true;
+}
+
 /* ---------- auth / navigation ---------- */
-function checkLoginStatus(){if(store.get("sportStreamLoggedIn")==="true"){if(appData.settings.appLock&&appData.settings.pin)showPinModal();else showMainApp()}}
-function login(){if($("activation-code").value.trim()==="9999"){store.set("sportStreamLoggedIn","true");showLoader().then(showMainApp)}else showToast("رمز التفعيل غير صحيح، الرجاء اداخل الرمز الصحيح")}
-function logout(){store.del("sportStreamLoggedIn");hideAllPages();reveal("login-page")}
+async function checkLoginStatus(){
+  const token = store.get(LUMIX_AUTH_TOKEN_KEY);
+  if (!token) return;
+  try {
+    const valid = await lumixVerifySession(token);
+    if (!valid) { store.del(LUMIX_AUTH_TOKEN_KEY); return; }
+    if (appData.settings.appLock && appData.settings.pin) showPinModal();
+    else showMainApp();
+  } catch (error) {
+    console.warn("LUMIX session verification failed", error);
+    showToast("تعذر الاتصال بخادم التفعيل. تحقق من الإنترنت");
+  }
+}
+async function login(){
+  const code = $("activation-code").value.trim();
+  if (!code) { showToast("أدخل رمز التفعيل"); return; }
+  const button = $("login-btn");
+  button.disabled = true;
+  try {
+    const response = await fetch(LUMIX_AUTH_API + "/activate", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "Accept": "application/json" },
+      body: JSON.stringify({ code })
+    });
+    const data = await response.json().catch(() => ({}));
+    if (!response.ok || !data.token) {
+      showToast(data.error === "invalid_code" ? "رمز التفعيل غير صحيح" : "تعذر التفعيل. حاول مرة أخرى");
+      return;
+    }
+    store.set(LUMIX_AUTH_TOKEN_KEY, data.token);
+    showLoader().then(showMainApp);
+  } catch (error) {
+    console.error("LUMIX activation failed", error);
+    showToast("تعذر الاتصال بخادم التفعيل. تحقق من الإنترنت");
+  } finally {
+    button.disabled = false;
+  }
+}
+function logout(){store.del(LUMIX_AUTH_TOKEN_KEY);store.del("sportStreamLoggedIn");hideAllPages();reveal("login-page")}
 function showMainApp(){hideAllPages();reveal("main-app");loadCategories();appData.navigationHistory=[]}
 function showChannelGrid(cat){appData.navigationHistory.push("main");hideAllPages();showLoader().then(()=>{reveal("channel-grid");currentCategory=cat;
 const o=appData.categories.find(c=>c.id===cat);$("category-title").textContent=o?o.name:cat;loadChannels(cat)})}
